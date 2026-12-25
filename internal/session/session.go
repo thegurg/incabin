@@ -31,6 +31,16 @@ type Options struct {
 	MAC       string
 	Hostname  string
 	DryRun    bool
+
+	// Сетевой профиль (необязателен; без него применяется только MAC/hostname).
+	NetworkProfile bool   // пресет: DNS cloudflare + LLMNR/mDNS off + IPv6 privacy + NM randomize
+	DNS            string // cloudflare | quad9 | custom
+	DNSAddress     string // адрес(а) для --dns custom
+	DNSTLSName     string // имя для проверки сертификата DoT (custom)
+	NoLLMNR        bool
+	NoMDNS         bool
+	IPv6Privacy    bool
+	NMRandomize    bool
 }
 
 // Result — итог apply: применённое (или спланированное при DryRun) состояние.
@@ -42,16 +52,17 @@ type Result struct {
 
 // Status — снимок текущего состояния устройства и применённого профиля.
 type Status struct {
-	Interface  string
-	MAC        string
-	Hostname   string
-	Applied    *state.State // nil, если профиль не применён
-	StateError string       // непусто, если state прочитать не удалось (например, без sudo)
+	Interface  string       `json:"interface"`
+	MAC        string       `json:"mac"`
+	Hostname   string       `json:"hostname"`
+	Applied    *state.State `json:"applied,omitempty"`     // nil, если профиль не применён
+	StateError string       `json:"state_error,omitempty"` // непусто, если state прочитать не удалось (например, без sudo)
 }
 
 // Manager выполняет операции. Поля можно подменять в тестах.
 type Manager struct {
 	Sys         system.System
+	Net         system.Network // nil, если Sys не реализует сетевой профиль
 	StatePath   string
 	RequireRoot bool
 	EUID        func() int
@@ -64,7 +75,7 @@ type Manager struct {
 
 // New создаёт Manager с реальными системными операциями.
 func New(sys system.System) *Manager {
-	return &Manager{
+	m := &Manager{
 		Sys:         sys,
 		StatePath:   state.Path(),
 		RequireRoot: true,
@@ -74,6 +85,10 @@ func New(sys system.System) *Manager {
 		Stdout:      os.Stdout,
 		Stderr:      os.Stderr,
 	}
+	if netSys, ok := sys.(system.Network); ok {
+		m.Net = netSys
+	}
+	return m
 }
 
 func (m *Manager) checkRoot() error {
@@ -241,9 +256,14 @@ func (m *Manager) Apply(opts Options) (*Result, error) {
 		return nil, fmt.Errorf("новый hostname совпадает с текущим (%s) — выберите другой", cur.hostname)
 	}
 
+	appliedAt := m.now().UTC().Format(time.RFC3339)
+	plan, err := opts.buildNetworkPlan()
+	if err != nil {
+		return nil, err
+	}
 	st := &state.State{
 		Version:          1,
-		AppliedAt:        m.now().UTC().Format(time.RFC3339),
+		AppliedAt:        appliedAt,
 		Interface:        cur.iface,
 		OriginalMAC:      cur.mac,
 		AppliedMAC:       newMAC,
@@ -251,8 +271,17 @@ func (m *Manager) Apply(opts Options) (*Result, error) {
 		AppliedHostname:  newHost,
 	}
 	res := &Result{State: st, DryRun: opts.DryRun}
-	if m.Sys.NetworkManaged(cur.iface) {
+	if m.Sys.NetworkManaged(cur.iface) && !plan.nm {
 		res.Warnings = append(res.Warnings, fmt.Sprintf("интерфейс %s управляется NetworkManager: он может вернуть исходный MAC. Учтите это при проверке результата", cur.iface))
+	}
+	if plan.requested() {
+		ns, warnings, err := m.snapshotNetwork(plan, cur.iface, appliedAt, !opts.DryRun)
+		if err != nil {
+			return nil, err
+		}
+		st.Version = 2
+		st.Network = ns
+		res.Warnings = append(res.Warnings, warnings...)
 	}
 
 	if opts.DryRun {
@@ -263,23 +292,65 @@ func (m *Manager) Apply(opts Options) (*Result, error) {
 	if err := state.Save(m.StatePath, st); err != nil {
 		return nil, fmt.Errorf("сохранить исходное состояние перед применением: %w", err)
 	}
-	if err := m.Sys.SetMAC(cur.iface, newMAC); err != nil {
-		_ = state.Clear(m.StatePath)
-		return nil, fmt.Errorf("применить MAC: %w (состояние очищено, ничего не изменено)", err)
-	}
-	if err := m.Sys.SetHostname(newHost); err != nil {
-		if rbErr := m.Sys.SetMAC(cur.iface, st.OriginalMAC); rbErr == nil {
-			_ = state.Clear(m.StatePath)
-			return nil, fmt.Errorf("применить hostname: %w (MAC уже возвращён к исходному)", err)
-		} else {
-			return nil, fmt.Errorf("применить hostname: %w; откат MAC тоже не удался (%v) — выполните restore", err, rbErr)
+
+	// rollbackAll откатывает применённое в обратном порядке и чистит state
+	// только при полном успехе; возвращает nil, если всё вернулось обратно.
+	networkApplied := false
+	macApplied := false
+	rollbackAll := func() error {
+		var errs []error
+		if macApplied {
+			if err := m.Sys.SetMAC(cur.iface, st.OriginalMAC); err != nil {
+				errs = append(errs, fmt.Errorf("откат MAC: %w", err))
+			}
 		}
+		if networkApplied {
+			if err := m.restoreNetwork(st.Network, cur.iface); err != nil {
+				errs = append(errs, fmt.Errorf("откат сетевого профиля: %w", err))
+			}
+		}
+		if len(errs) > 0 {
+			return errors.Join(errs...)
+		}
+		_ = state.Clear(m.StatePath)
+		cleanupNetworkBackups(st.Network)
+		return nil
+	}
+
+	if st.Network != nil {
+		warnings, err := m.applyNetwork(st.Network, cur.iface)
+		res.Warnings = append(res.Warnings, warnings...)
+		if err != nil {
+			// applyNetwork уже откатил свои части; state нужен только если
+			// сам откат не удался (тогда restore сможет повторить его).
+			if !errors.Is(err, ErrNetworkRollbackIncomplete) {
+				_ = state.Clear(m.StatePath)
+				cleanupNetworkBackups(st.Network)
+			}
+			return nil, err
+		}
+		networkApplied = true
+	}
+	if err := m.Sys.SetMAC(cur.iface, newMAC); err != nil {
+		if rbErr := rollbackAll(); rbErr != nil {
+			return nil, fmt.Errorf("применить MAC: %w; откат не завершён (%v) — выполните restore", err, rbErr)
+		}
+		return nil, fmt.Errorf("применить MAC: %w (применённое уже возвращено к исходному)", err)
+	}
+	macApplied = true
+	if err := m.Sys.SetHostname(newHost); err != nil {
+		if rbErr := rollbackAll(); rbErr != nil {
+			return nil, fmt.Errorf("применить hostname: %w; откат не завершён (%v) — выполните restore", err, rbErr)
+		}
+		return nil, fmt.Errorf("применить hostname: %w (применённое уже возвращено к исходному)", err)
 	}
 	return res, nil
 }
 
-// Restore возвращает MAC и hostname из сохранённого состояния и только после
-// успеха удаляет state-файл. Без состояния — ErrNoState.
+// Restore возвращает MAC, hostname и сетевые настройки из сохранённого
+// состояния и только после успеха удаляет state-файл. Без состояния — ErrNoState.
+// Сетевой профиль восстанавливается первым, MAC/hostname — последними,
+// чтобы NetworkManager не перезаписал итоговые значения.
 func (m *Manager) Restore() (*state.State, error) {
 	if err := m.checkRoot(); err != nil {
 		return nil, err
@@ -289,6 +360,11 @@ func (m *Manager) Restore() (*state.State, error) {
 		return nil, err
 	}
 	var errs []error
+	if st.Network != nil {
+		if err := m.restoreNetwork(st.Network, st.Interface); err != nil {
+			errs = append(errs, fmt.Errorf("восстановить сетевой профиль: %w", err))
+		}
+	}
 	if err := m.Sys.SetMAC(st.Interface, st.OriginalMAC); err != nil {
 		errs = append(errs, fmt.Errorf("восстановить MAC на %s: %w", st.Interface, err))
 	}
@@ -299,6 +375,7 @@ func (m *Manager) Restore() (*state.State, error) {
 		// state-файл сохраняем: restore можно повторить.
 		return st, errors.Join(append([]error{fmt.Errorf("восстановление не завершено, state сохранён для повторного restore")}, errs...)...)
 	}
+	cleanupNetworkBackups(st.Network)
 	if err := state.Clear(m.StatePath); err != nil {
 		return st, err
 	}

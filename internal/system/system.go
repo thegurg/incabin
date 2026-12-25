@@ -46,9 +46,55 @@ type System interface {
 	NetworkManaged(iface string) bool
 }
 
-// Linux реализует System через /sys, ip(8) и hostname(8)/hostnamectl(8).
+// DefaultResolvedDropInPath — куда записывается drop-in конфигурации resolved.
+const DefaultResolvedDropInPath = "/etc/systemd/resolved.conf.d/incabin.conf"
+
+// Linux реализует System через /sys, ip(8) и hostname(8)/hostnamectl(8),
+// а Network — через resolvectl(1), nmcli(1), systemctl(1) и /proc.
+// Пустые поля путей означают системные значения по умолчанию; поля
+// переопределяются в тестах.
 type Linux struct {
-	Cmd Commander
+	Cmd            Commander
+	ProcRoot       string   // корень /proc (по умолчанию "/proc")
+	ResolvConfPath string   // по умолчанию "/etc/resolv.conf"
+	MachineIDPaths []string // по умолчанию /etc/machine-id и /var/lib/dbus/machine-id
+	DropInPath     string   // по умолчанию DefaultResolvedDropInPath
+	StableIDDirs   []string // каталоги поиска известных DUID-файлов
+}
+
+func (l *Linux) procRoot() string {
+	if l.ProcRoot != "" {
+		return l.ProcRoot
+	}
+	return "/proc"
+}
+
+func (l *Linux) resolvConfPath() string {
+	if l.ResolvConfPath != "" {
+		return l.ResolvConfPath
+	}
+	return "/etc/resolv.conf"
+}
+
+func (l *Linux) dropInPath() string {
+	if l.DropInPath != "" {
+		return l.DropInPath
+	}
+	return DefaultResolvedDropInPath
+}
+
+func (l *Linux) machineIDPaths() []string {
+	if len(l.MachineIDPaths) > 0 {
+		return l.MachineIDPaths
+	}
+	return []string{"/etc/machine-id", "/var/lib/dbus/machine-id"}
+}
+
+func (l *Linux) stableIDDirs() []string {
+	if len(l.StableIDDirs) > 0 {
+		return l.StableIDDirs
+	}
+	return []string{"/var/lib/dhcpcd", "/var/lib/systemd/network"}
 }
 
 // NewLinux создаёт Linux с реальным исполнением команд.

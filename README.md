@@ -2,7 +2,7 @@
 
 **English** | [Русский](README-ru.md)
 
-`incabin` is a utility for temporarily replacing network device identifiers on Linux. It replaces the MAC address of a selected interface and the system hostname, preserving the original values for later restoration.
+`incabin` is a utility for temporarily replacing network device identifiers on Linux. It replaces the MAC address of a selected interface and the system hostname, preserving the original values for later restoration. It also audits common local-network leak vectors (DNS, LLMNR/mDNS, IPv6, NetworkManager, stable identifiers) and can apply an optional, fully reversible network hardening profile.
 
 ## Features
 
@@ -13,6 +13,8 @@
 - restoration of the original MAC address and hostname with the `restore` command or the `--restore` flag;
 - execution of a command under a temporary profile with automatic restoration;
 - preview of changes in `--dry-run` mode;
+- read-only audit of DNS, LLMNR/mDNS, IPv6 privacy, NetworkManager randomization, GeoClue, stable identifiers, and (optionally) outbound connections;
+- optional reversible network profile: hardened DNS (DoT), LLMNR/mDNS disabled in resolved, IPv6 privacy extensions, persistent NetworkManager MAC randomization;
 - text and JSON status output;
 - no external dependencies: only the Go standard library is used.
 
@@ -58,10 +60,17 @@ Show the current values:
 incabin status
 ```
 
+Run a read-only audit (no changes, no root required):
+
+```sh
+incabin audit
+```
+
 Preview the planned changes without applying them:
 
 ```sh
 sudo incabin apply --dry-run
+sudo incabin apply --dry-run --network-profile
 ```
 
 Apply a random profile:
@@ -84,6 +93,7 @@ sudo incabin --restore
 | --- | --- | --- |
 | `incabin` | Show the current state without planned changes | No |
 | `incabin status` | Show the hostname, MAC address, and applied profile | No |
+| `incabin audit` | Audit leak vectors without modifying the system | No |
 | `incabin generate` | Generate and print a random profile | No |
 | `incabin apply` | Save the original values and apply a new profile | Yes |
 | `incabin restore` | Restore the saved MAC address and hostname | Yes |
@@ -91,6 +101,28 @@ sudo incabin --restore
 | `incabin run -- <command>` | Run a command under a temporary profile and restore the original values afterwards | Yes |
 
 The `status` and `generate` commands, as well as `apply --dry-run` and `restore --dry-run`, do not modify the system.
+
+## Security Audit
+
+`incabin audit` performs read-only checks and never modifies the system. Checks that cannot be performed (for example, when systemd-resolved or NetworkManager is absent) are reported as `unknown` with an explanation.
+
+```sh
+incabin audit
+incabin audit --json
+incabin audit --interface wlan0 --strict
+incabin audit --connections
+```
+
+| Option | Description |
+| --- | --- |
+| `--json` | Emit the full report as JSON |
+| `--interface <name>` | Interface to inspect (default: the same selection as `status`) |
+| `--strict` | Exit with code 1 if any check has status `fail` |
+| `--connections` | Also list established outbound TCP connections and their processes |
+
+Checks cover: the effective DNS resolver and DNS-over-TLS state; LLMNR and mDNS exposure; IPv6 privacy extensions for the selected interface; NetworkManager MAC randomization for its active connection; the presence of `machine-id` (reported as a short SHA-256 prefix, never in full) and known DUID files; the GeoClue location service; whether the currently applied profile still matches the saved state; and, with `--connections`, established outbound TCP connections.
+
+Each result has a status (`pass`, `warn`, `fail`, or `unknown`), collected evidence, and, where applicable, a remediation recommendation. Audit does not produce an "anonymity score": the summary is a plain count of statuses.
 
 ## Applying a Profile
 
@@ -119,6 +151,30 @@ sudo incabin apply \
 | `--dry-run` | Print the original and new values without modifying the system or creating a state file |
 
 If `--mac` or `--hostname` is not specified, the value is generated automatically. A generated hostname follows the pattern `<prefix>-<four hex digits>`, for example `laptop-a7f3`.
+
+## Network Profile
+
+In addition to the MAC address and hostname, `apply` can apply a network hardening profile. All original network settings are snapshotted into the state file (state format version 2) before any change, and are restored by the same `restore` command. Without network options, only the MAC address and hostname are changed, exactly as before.
+
+The preset enables every component:
+
+```sh
+sudo incabin apply --network-profile
+```
+
+Individual components can be selected instead:
+
+| Option | Effect |
+| --- | --- |
+| `--dns <provider>` | Use the given DNS provider with opportunistic DNS-over-TLS: `cloudflare`, `quad9`, or `custom` together with `--dns-address` and `--dns-name` |
+| `--no-llmnr` | Set `LLMNR=no` in systemd-resolved |
+| `--no-mdns` | Set `MulticastDNS=no` in systemd-resolved (a running Avahi daemon is not stopped) |
+| `--ipv6-privacy` | Set `use_tempaddr=2` for `all` and the selected interface |
+| `--nm-randomize` | Enable persistent MAC randomization on the active NetworkManager connection and reapply it |
+
+DNS, LLMNR, and mDNS settings are written as a drop-in at `/etc/systemd-resolved.conf.d/incabin.conf`; the previous file (or its absence) is backed up under the state directory and restored on `restore`. These components require an active `systemd-resolved`; when it is unavailable they are skipped, recorded in the state as `skipped`, and reported as warnings. NetworkManager randomization requires the selected interface to be managed by NetworkManager. Applying the profile verifies the result where possible (IPv6 values, NetworkManager properties, service state) and reports mismatches as warnings.
+
+Note that the resolved drop-in and NetworkManager connection properties persist across reboots until `restore` is run, while the MAC address, hostname, and IPv6 sysctl values are runtime settings.
 
 ## Restoring the Original Values
 
@@ -189,17 +245,20 @@ Applying a profile proceeds in the following order:
 2. Abort if a profile is already applied.
 3. Determine the interface, current MAC address, and current hostname.
 4. Generate or validate the new values.
-5. Create a state file containing the original values.
-6. Apply the new MAC address.
-7. Apply the new hostname.
-8. Roll the MAC address back to the original value if setting the hostname fails.
+5. Snapshot the network settings covered by the requested network profile, if any.
+6. Create a state file containing the original values.
+7. Apply the network profile, if requested.
+8. Apply the new MAC address.
+9. Apply the new hostname.
+10. Roll back everything that was applied, in reverse order, if any step fails.
 
 Restoration proceeds in the following order:
 
 1. Read the state file.
-2. Restore the original MAC address.
-3. Restore the original hostname.
-4. Remove the state file after both operations have succeeded.
+2. Restore the network settings, if a network profile was applied.
+3. Restore the original MAC address.
+4. Restore the original hostname.
+5. Remove the state file and the network backups after all operations have succeeded.
 
 Apply invariant: the state file is created before the first system modification. This makes it possible to restore the original values after abrupt process termination, including termination by `SIGKILL`.
 
@@ -230,6 +289,9 @@ The state file contains:
 | `applied_mac` | Applied MAC address |
 | `original_hostname` | Original hostname |
 | `applied_hostname` | Applied hostname |
+| `network` | Present in version 2 when a network profile was requested: DNS provider, resolved drop-in backup, IPv6 sysctl snapshots, NetworkManager property snapshots, and skipped components |
+
+Backups of replaced configuration files are stored below the state file directory (`backups/<application-timestamp>/`) with mode `0600` and are removed after a successful restoration. State files of version 1 (MAC/hostname only) remain readable and restorability is preserved.
 
 ## Interface Selection
 
@@ -253,6 +315,7 @@ If the interface is in the `connected` state under NetworkManager, `apply` print
 | `1` | Operation failed |
 | `2` | Invalid arguments or command |
 | Child command's exit code | Returned by `run` after the original values have been restored |
+| `1` (audit `--strict` only) | At least one audit check has status `fail` |
 
 ## Limitations
 
@@ -262,16 +325,20 @@ If the interface is in the `connected` state under NetworkManager, `apply` print
 - A MAC address operates at the level of the local network segment and is not forwarded by routers.
 - The interface is set down and brought back up while the MAC address is changed.
 - When an interface is managed by NetworkManager, the final value may be overwritten by the NetworkManager configuration.
-- Commands that modify the system require root. Without root, only status inspection, profile generation, and `--dry-run` modes are available.
+- Network profile components are optional, applied only when requested, and only where the supporting service is available (systemd-resolved, NetworkManager); unavailable components are skipped and recorded.
+- Selecting a DNS provider moves trust to that provider; it does not by itself provide anonymity.
+- `machine-id` and DHCPv6 DUID are audited only; this tool does not rotate them.
+- Commands that modify the system require root. Without root, status inspection, audit, profile generation, and `--dry-run` modes are available.
 
 ## Project Structure
 
 ```text
 cmd/incabin/            entry point and command parsing
 internal/profile/       MAC address and hostname generation and validation
-internal/state/         state file save, load, and removal
-internal/system/        Linux interface and hostname operations
-internal/session/       apply, restore, run, and precondition checks
+internal/state/         state file (v1/v2), snapshots, and configuration backups
+internal/system/        Linux identity operations and network inspection/configuration
+internal/session/       apply, restore, run, network profile transaction, and precondition checks
+internal/audit/         read-only leak checks and report generation
 ```
 
 ## Development
@@ -286,4 +353,4 @@ go test ./...
 
 Unit tests do not require root privileges: system operations are abstracted behind the `system.System` interface and replaced with a fake implementation in tests.
 
-Integration checks should be performed in a virtual machine or a disposable network/UTS namespace on a dedicated test interface, such as a dummy interface. Use the `INCABIN_STATE_FILE` variable to isolate the state file.
+Integration checks should be performed in a virtual machine or a disposable network/UTS namespace on a dedicated test interface, such as a dummy interface. Use the `INCABIN_STATE_FILE` variable to isolate the state file. Full network-profile integration checks — including the systemd-resolved drop-in and NetworkManager randomization — require a virtual machine that actually runs those services.
