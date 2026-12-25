@@ -1,104 +1,106 @@
 # incabin
 
-`incabin` — утилита для временной замены идентификаторов сетевого устройства в Linux. Она подменяет MAC-адрес выбранного интерфейса и hostname системы, сохраняя исходные значения для последующего восстановления.
+**English** | [Русский](README-ru.md)
 
-## Возможности
+`incabin` is a utility for temporarily replacing network device identifiers on Linux. It replaces the MAC address of a selected interface and the system hostname, preserving the original values for later restoration.
 
-- генерация случайного locally administered unicast MAC-адреса;
-- генерация случайного hostname;
-- ручное указание MAC-адреса и hostname;
-- сохранение исходных значений до применения профиля;
-- восстановление исходных MAC-адреса и hostname командой `restore` или флагом `--restore`;
-- выполнение команды с временным профилем и автоматическим восстановлением;
-- предварительный просмотр изменений в режиме `--dry-run`;
-- текстовый и JSON-вывод состояния;
-- отсутствие внешних зависимостей: используется только стандартная библиотека Go.
+## Features
 
-## Требования
+- generation of a random locally administered unicast MAC address;
+- generation of a random hostname;
+- explicit specification of the MAC address and hostname;
+- preservation of the original values before a profile is applied;
+- restoration of the original MAC address and hostname with the `restore` command or the `--restore` flag;
+- execution of a command under a temporary profile with automatic restoration;
+- preview of changes in `--dry-run` mode;
+- text and JSON status output;
+- no external dependencies: only the Go standard library is used.
 
-Для сборки:
+## Requirements
 
-- Go 1.23 или новее.
+To build:
 
-Для работы:
+- Go 1.23 or later.
+
+At runtime:
 
 - Linux;
-- утилита `ip` из пакета iproute2;
-- `hostname` из пакета net-tools/inetutils либо `hostnamectl` из systemd;
-- права root для команд, изменяющих MAC-адрес или hostname;
-- `nmcli` — необязательно; используется только для предупреждения о NetworkManager.
+- the `ip` utility from the iproute2 package;
+- `hostname` from the net-tools/inetutils package, or `hostnamectl` from systemd;
+- root privileges for commands that change the MAC address or hostname;
+- `nmcli` — optional; used only to warn about NetworkManager.
 
-## Установка
+## Installation
 
-Сборка из исходного кода:
+Build from source:
 
 ```sh
 go build -trimpath -ldflags="-s -w" -o incabin ./cmd/incabin
 ```
 
-Установка в пользовательский каталог:
+Install into a user directory:
 
 ```sh
 install -Dm755 incabin ~/.local/bin/incabin
 ```
 
-Проверка установки:
+Verify the installation:
 
 ```sh
 incabin status
 ```
 
-## Быстрый старт
+## Quick Start
 
-Просмотр текущих значений:
+Show the current values:
 
 ```sh
 incabin status
 ```
 
-Просмотр плана изменений без применения:
+Preview the planned changes without applying them:
 
 ```sh
 sudo incabin apply --dry-run
 ```
 
-Применение случайного профиля:
+Apply a random profile:
 
 ```sh
 sudo incabin apply
 ```
 
-Восстановление исходных значений:
+Restore the original values:
 
 ```sh
 sudo incabin restore
-# либо
+# or
 sudo incabin --restore
 ```
 
-## Команды
+## Commands
 
-| Команда | Назначение | Требуются права root |
+| Command | Description | Root required |
 | --- | --- | --- |
-| `incabin` | Показать текущее состояние без запланированных изменений | Нет |
-| `incabin status` | Показать hostname, MAC-адрес и применённый профиль | Нет |
-| `incabin generate` | Сгенерировать и показать случайный профиль | Нет |
-| `incabin apply` | Сохранить исходные значения и применить новый профиль | Да |
-| `incabin restore` | Восстановить сохранённые MAC-адрес и hostname | Да |
-| `incabin --restore` | Эквивалент `incabin restore` | Да |
-| `incabin run -- <команда>` | Выполнить команду с временным профилем и восстановить исходные значения после завершения | Да |
+| `incabin` | Show the current state without planned changes | No |
+| `incabin status` | Show the hostname, MAC address, and applied profile | No |
+| `incabin generate` | Generate and print a random profile | No |
+| `incabin apply` | Save the original values and apply a new profile | Yes |
+| `incabin restore` | Restore the saved MAC address and hostname | Yes |
+| `incabin --restore` | Equivalent to `incabin restore` | Yes |
+| `incabin run -- <command>` | Run a command under a temporary profile and restore the original values afterwards | Yes |
 
-Команды `status`, `generate`, `apply --dry-run` и `restore --dry-run` не изменяют систему.
+The `status` and `generate` commands, as well as `apply --dry-run` and `restore --dry-run`, do not modify the system.
 
-## Применение профиля
+## Applying a Profile
 
-Базовый вариант:
+Basic usage:
 
 ```sh
 sudo incabin apply
 ```
 
-Явное указание интерфейса и идентификаторов:
+Explicit interface and identifiers:
 
 ```sh
 sudo incabin apply \
@@ -107,174 +109,174 @@ sudo incabin apply \
   --hostname laptop-a7f3
 ```
 
-Параметры команды `apply`:
+`apply` options:
 
-| Параметр | Описание |
+| Option | Description |
 | --- | --- |
-| `--interface <имя>` | Интерфейс, на который применяется MAC-адрес. По умолчанию используется интерфейс default route |
-| `--mac <адрес>` | MAC-адрес, который необходимо установить. По умолчанию генерируется случайный |
-| `--hostname <имя>` | Hostname, который необходимо установить. По умолчанию генерируется случайный |
-| `--dry-run` | Показать исходные и новые значения без изменения системы и без создания файла состояния |
+| `--interface <name>` | Interface to apply the MAC address to. Defaults to the default-route interface |
+| `--mac <address>` | MAC address to set. A random address is generated by default |
+| `--hostname <name>` | Hostname to set. A random hostname is generated by default |
+| `--dry-run` | Print the original and new values without modifying the system or creating a state file |
 
-Если параметр `--mac` или `--hostname` не указан, значение генерируется автоматически. Сгенерированный hostname соответствует шаблону вида `<префикс>-<четыре шестнадцатеричных символа>`, например `laptop-a7f3`.
+If `--mac` or `--hostname` is not specified, the value is generated automatically. A generated hostname follows the pattern `<prefix>-<four hex digits>`, for example `laptop-a7f3`.
 
-## Восстановление исходных значений
+## Restoring the Original Values
 
-Восстановление выполняется одной из команд:
+Restoration is performed with one of the following commands:
 
 ```sh
 sudo incabin restore
 sudo incabin --restore
 ```
 
-`restore` устанавливает MAC-адрес и hostname, сохранённые перед применением профиля, и удаляет файл состояния только после успешного восстановления обоих значений. Если хотя бы одна операция завершается ошибкой, файл состояния сохраняется, и команду можно выполнить повторно.
+`restore` sets the MAC address and hostname saved before the profile was applied, and removes the state file only after both values have been restored successfully. If either operation fails, the state file is retained and the command can be run again.
 
-Предварительный просмотр восстановления:
+Preview restoration without applying it:
 
 ```sh
 incabin restore --dry-run
 ```
 
-Если сохранённое состояние отсутствует, восстановление завершается успешно с сообщением о том, что восстанавливать нечего.
+If no saved state exists, restoration completes successfully with a message indicating that there is nothing to restore.
 
-## Выполнение команды с временным профилем
+## Running a Command Under a Temporary Profile
 
-Команда `run` применяет профиль, запускает указанную команду, ожидает её завершения и восстанавливает исходные значения:
+The `run` command applies a profile, starts the specified command, waits for it to finish, and restores the original values:
 
 ```sh
 sudo incabin run --interface wlan0 -- hostname
 ```
 
-Параметры команды `run` и разделитель `--`:
+`run` options and the `--` separator:
 
 ```sh
 sudo incabin run \
   --interface wlan0 \
   --mac 02:11:22:33:44:55 \
   --hostname laptop-a7f3 \
-  -- <команда> [аргументы...]
+  -- <command> [arguments...]
 ```
 
-Стандартный ввод, стандартный вывод и стандартный вывод ошибок дочернего процесса наследуются от `incabin`. Сигналы `SIGINT` и `SIGTERM` пробрасываются дочернему процессу; после его завершения выполняется восстановление исходных значений. Код завершения команды возвращается вызывающему процессу.
+The child process inherits standard input, standard output, and standard error from `incabin`. `SIGINT` and `SIGTERM` are forwarded to the child process; the original values are restored after it exits. The command's exit code is returned to the calling process.
 
-## Текущее состояние и генерация профиля
+## Current State and Profile Generation
 
-Текстовый вывод:
+Text output:
 
 ```sh
 incabin status
 ```
 
-JSON-вывод:
+JSON output:
 
 ```sh
 incabin status --json
 incabin status --interface wlan0
 ```
 
-Генерация профиля без его применения:
+Generate a profile without applying it:
 
 ```sh
 incabin generate
 incabin generate --json
 ```
 
-## Порядок применения и восстановления
+## Apply and Restore Procedure
 
-Применение профиля выполняется в следующем порядке:
+Applying a profile proceeds in the following order:
 
-1. Проверяется, что ранее сохранённое состояние отсутствует.
-2. Если профиль уже применён, операция прекращается.
-3. Определяются интерфейс, текущий MAC-адрес и текущий hostname.
-4. Генерируются или проверяются новые значения.
-5. Создаётся файл состояния с исходными значениями.
-6. Применяется новый MAC-адрес.
-7. Применяется новый hostname.
-8. При ошибке установки hostname выполняется откат MAC-адреса к исходному значению.
+1. Verify that no previously saved state exists.
+2. Abort if a profile is already applied.
+3. Determine the interface, current MAC address, and current hostname.
+4. Generate or validate the new values.
+5. Create a state file containing the original values.
+6. Apply the new MAC address.
+7. Apply the new hostname.
+8. Roll the MAC address back to the original value if setting the hostname fails.
 
-Восстановление выполняется в следующем порядке:
+Restoration proceeds in the following order:
 
-1. Читается файл состояния.
-2. Восстанавливается исходный MAC-адрес.
-3. Восстанавливается исходный hostname.
-4. После успешного выполнения обеих операций удаляется файл состояния.
+1. Read the state file.
+2. Restore the original MAC address.
+3. Restore the original hostname.
+4. Remove the state file after both operations have succeeded.
 
-Инвариант применения: файл состояния создаётся до первой модификации системы. Это позволяет восстановить исходные значения после аварийного завершения процесса, включая завершение по сигналу `SIGKILL`.
+Apply invariant: the state file is created before the first system modification. This makes it possible to restore the original values after abrupt process termination, including termination by `SIGKILL`.
 
-## Файл состояния
+## State File
 
-По умолчанию используется файл:
+By default, the following file is used:
 
 ```text
 /var/lib/incabin/state.json
 ```
 
-Путь можно переопределить переменной окружения `INCABIN_STATE_FILE`:
+The path can be overridden with the `INCABIN_STATE_FILE` environment variable:
 
 ```sh
 INCABIN_STATE_FILE=/custom/path/state.json sudo incabin apply
 ```
 
-Каталог создаётся с правами `0700`, файл состояния — с правами `0600`. Запись выполняется атомарно: сначала во временный файл в том же каталоге, затем с переименованием.
+The directory is created with mode `0700` and the state file with mode `0600`. Writing is atomic: the data is first written to a temporary file in the same directory and then renamed over the target.
 
-Файл состояния содержит:
+The state file contains:
 
-| Поле | Описание |
+| Field | Description |
 | --- | --- |
-| `version` | Версия формата состояния |
-| `applied_at` | Время применения профиля в формате RFC 3339 |
-| `interface` | Интерфейс, для которого был сохранён MAC-адрес |
-| `original_mac` | Исходный MAC-адрес |
-| `applied_mac` | Применённый MAC-адрес |
-| `original_hostname` | Исходный hostname |
-| `applied_hostname` | Применённый hostname |
+| `version` | State format version |
+| `applied_at` | Profile application time in RFC 3339 format |
+| `interface` | Interface whose MAC address was saved |
+| `original_mac` | Original MAC address |
+| `applied_mac` | Applied MAC address |
+| `original_hostname` | Original hostname |
+| `applied_hostname` | Applied hostname |
 
-## Выбор интерфейса
+## Interface Selection
 
-Если `--interface` не указан, `incabin` определяет интерфейс default route по выводу `ip route show default`.
+If `--interface` is not specified, `incabin` determines the default-route interface from the output of `ip route show default`.
 
-Для применения профиля не используются интерфейсы следующих типов:
+The following interface types are not used for profile application:
 
 - `lo` — loopback;
-- `tun*`, `tap*`, `wg*`, `tailscale*` — сетевые туннели и VPN-интерфейсы;
-- `docker*`, `br-*`, `veth*`, `virbr*` — мосты и виртуальные интерфейсы контейнерных и виртуализационных стеков.
+- `tun*`, `tap*`, `wg*`, `tailscale*` — network tunnels and VPN interfaces;
+- `docker*`, `br-*`, `veth*`, `virbr*` — bridges and virtual interfaces of container and virtualization stacks.
 
-MAC-адрес изменяется через `ip link set dev <интерфейс> address <mac>`. На время операции интерфейс переводится в состояние down и затем возвращается в состояние up; существующие соединения при этом прерываются.
+The MAC address is changed with `ip link set dev <interface> address <mac>`. During the operation, the interface is set down and then brought back up; existing connections are interrupted.
 
-Если интерфейс находится под управлением NetworkManager в состоянии `connected`, команда `apply` выводит предупреждение. NetworkManager может впоследствии восстановить исходный MAC-адрес в соответствии с конфигурацией подключения.
+If the interface is in the `connected` state under NetworkManager, `apply` prints a warning. NetworkManager may subsequently restore the original MAC address according to the connection configuration.
 
-## Коды завершения
+## Exit Codes
 
-| Код | Значение |
+| Code | Meaning |
 | --- | --- |
-| `0` | Успешное завершение |
-| `1` | Ошибка выполнения операции |
-| `2` | Ошибка разбора аргументов или команды |
-| Код дочерней команды | Возвращается командой `run` после восстановления исходных значений |
+| `0` | Successful completion |
+| `1` | Operation failed |
+| `2` | Invalid arguments or command |
+| Child command's exit code | Returned by `run` after the original values have been restored |
 
-## Ограничения
+## Limitations
 
-- Поддерживается только Linux.
-- Изменяются только MAC-адрес выбранного интерфейса и hostname.
-- IP-адреса, имя пользователя, `machine-id`, браузерная конфигурация и другие идентификаторы не изменяются.
-- MAC-адрес действует на уровне локального сетевого сегмента и не передаётся через маршрутизаторы.
-- Интерфейс на время смены MAC-адреса опускается и поднимается снова.
-- При активном управлении интерфейсом через NetworkManager итоговое значение может быть перезаписано конфигурацией NetworkManager.
-- Команды, изменяющие систему, требуют root. Без root доступны только просмотр состояния, генерация профиля и режимы `--dry-run`.
+- Linux is the only supported platform.
+- Only the MAC address of the selected interface and the hostname are changed.
+- IP addresses, user name, `machine-id`, browser configuration, and other identifiers are not changed.
+- A MAC address operates at the level of the local network segment and is not forwarded by routers.
+- The interface is set down and brought back up while the MAC address is changed.
+- When an interface is managed by NetworkManager, the final value may be overwritten by the NetworkManager configuration.
+- Commands that modify the system require root. Without root, only status inspection, profile generation, and `--dry-run` modes are available.
 
-## Структура проекта
+## Project Structure
 
 ```text
-cmd/incabin/            точка входа и разбор команд
-internal/profile/       генерация и проверка MAC-адреса и hostname
-internal/state/         сохранение, чтение и удаление файла состояния
-internal/system/        Linux-операции с интерфейсами и hostname
-internal/session/       apply, restore, run и проверка предусловий
+cmd/incabin/            entry point and command parsing
+internal/profile/       MAC address and hostname generation and validation
+internal/state/         state file save, load, and removal
+internal/system/        Linux interface and hostname operations
+internal/session/       apply, restore, run, and precondition checks
 ```
 
-## Разработка
+## Development
 
-Форматирование, проверка и тестирование:
+Format, vet, and test:
 
 ```sh
 gofmt -w cmd internal
@@ -282,6 +284,6 @@ go vet ./...
 go test ./...
 ```
 
-Юнит-тесты не требуют прав root: системные операции вынесены за интерфейс `system.System` и подменяются фейковой реализацией.
+Unit tests do not require root privileges: system operations are abstracted behind the `system.System` interface and replaced with a fake implementation in tests.
 
-Интеграционную проверку рекомендуется выполнять в виртуальной машине или одноразовом network/UTS namespace на выделенном тестовом интерфейсе, например dummy-интерфейсе. Для изоляции файла состояния используйте переменную `INCABIN_STATE_FILE`.
+Integration checks should be performed in a virtual machine or a disposable network/UTS namespace on a dedicated test interface, such as a dummy interface. Use the `INCABIN_STATE_FILE` variable to isolate the state file.
